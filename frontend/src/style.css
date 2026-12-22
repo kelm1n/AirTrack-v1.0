@@ -1,0 +1,252 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: #f3f6fb;
+  color: #142238;
+  font-family: Inter, Arial, sans-serif;
+}
+
+main {
+  max-width: 1440px;
+  margin: auto;
+  padding: 24px;
+}
+
+header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 22px;
+}
+
+.brand {
+  font-size: 30px;
+  font-weight: 900;
+  letter-spacing: 2px;
+}
+
+.brand span {
+  color: #2587e8;
+}
+
+header p {
+  margin: 4px 0;
+  color: #718096;
+}
+
+.status {
+  font-size: 13px;
+  color: #526174;
+  background: white;
+  border: 1px solid #e1e8f0;
+  border-radius: 20px;
+  padding: 10px 14px;
+}
+
+.status i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #20b981;
+  margin-right: 7px;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  background: white;
+  padding: 15px 18px;
+  border: 1px solid #e4eaf2;
+  border-radius: 14px;
+  margin-bottom: 14px;
+}
+
+.toolbar > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.toolbar strong {
+  font-size: 23px;
+}
+
+.toolbar span {
+  font-size: 13px;
+  color: #718096;
+}
+
+.toolbar input {
+  margin-left: auto;
+  width: min(330px, 40%);
+  border: 1px solid #dce4ee;
+  border-radius: 9px;
+  padding: 11px 13px;
+  font-size: 14px;
+}
+
+.toolbar button {
+  border: 0;
+  border-radius: 9px;
+  background: #1976d2;
+  color: white;
+  padding: 11px 18px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.map-wrap {
+  height: calc(100vh - 245px);
+  min-height: 440px;
+  position: relative;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid #dce4ee;
+  box-shadow: 0 8px 30px #1d355710;
+}
+
+.leaflet-container {
+  height: 100%;
+  width: 100%;
+  z-index: 1;
+}
+
+/* Маркер самолёта */
+.plane-marker {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent !important;
+  border: 0 !important;
+}
+
+.details {
+  position: absolute;
+  z-index: 500;
+  right: 16px;
+  top: 16px;
+  width: 310px;
+  max-width: calc(100% - 32px);
+  background: white;
+  border: 1px solid #e1e8f0;
+  border-radius: 14px;
+  padding: 20px;
+  box-shadow: 0 10px 35px #14223825;
+}
+
+.close {
+  position: absolute;
+  right: 12px;
+  top: 8px;
+  border: 0;
+  background: none;
+  font-size: 25px;
+  color: #718096;
+  cursor: pointer;
+}
+
+.eyebrow {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  color: #2587e8;
+}
+
+.details h2 {
+  margin: 10px 0 2px;
+  font-size: 23px;
+}
+
+.country {
+  margin: 0 0 16px;
+  color: #718096;
+  font-size: 13px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 13px;
+}
+
+.grid div {
+  background: #f5f8fc;
+  border-radius: 8px;
+  padding: 10px;
+}
+
+.grid small {
+  display: block;
+  color: #718096;
+  font-size: 10px;
+  margin-bottom: 5px;
+}
+
+.grid b {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.notice {
+  padding: 10px 14px;
+  background: #fff8e6;
+  border: 1px solid #f3dfaa;
+  border-radius: 9px;
+  margin-bottom: 12px;
+  color: #755817;
+  font-size: 13px;
+}
+
+footer {
+  font-size: 12px;
+  color: #8190a3;
+  padding: 12px 2px;
+}
+
+@media (max-width: 650px) {
+  main {
+    padding: 12px;
+  }
+
+  header {
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  .status {
+    max-width: 165px;
+    font-size: 11px;
+  }
+
+  .toolbar {
+    gap: 9px;
+    flex-wrap: wrap;
+  }
+
+  .toolbar input {
+    order: 3;
+    width: 100%;
+    margin: 0;
+  }
+
+  .map-wrap {
+    height: calc(100vh - 260px);
+    min-height: 420px;
+  }
+
+  .details {
+    right: 8px;
+    top: 8px;
+    width: 280px;
+  }
+
+  .brand {
+    font-size: 25px;
+  }
+}

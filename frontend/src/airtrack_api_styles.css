@@ -1,0 +1,74 @@
+/* Индикатор OpenSky API. Добавь эти правила в конец frontend/src/style.css. */
+.header-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.api-credits {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 12px;
+    background: #fff;
+    border: 1px solid #e1e8f0;
+    border-radius: 12px;
+    min-width: 190px;
+}
+
+.api-dot {
+    flex: 0 0 9px;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: #94a3b8;
+}
+
+.api-dot.connected {
+    background: #20b981;
+}
+
+.api-dot.rate_limited,
+.api-dot.auth_error,
+.api-dot.unavailable {
+    background: #e05252;
+}
+
+.api-dot.waiting {
+    background: #e5a323;
+}
+
+.api-credits-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.api-credits-info strong {
+    color: #142238;
+    font-size: 12px;
+}
+
+.api-credits-info span {
+    color: #526174;
+    font-size: 12px;
+}
+
+.api-credits-info small {
+    color: #8190a3;
+    font-size: 10px;
+}
+
+@media (max-width: 650px) {
+    .header-right {
+        align-items: flex-end;
+        flex-direction: column;
+        gap: 7px;
+    }
+
+    .api-credits {
+        min-width: 165px;
+        padding: 7px 9px;
+    }
+}
