@@ -1,251 +1,678 @@
-from datetime import datetime, timezone
-import asyncio
-import math
-import os
-import time
 
-import httpx
-from dotenv import load_dotenv
-from fastapi import FastAPI, Query
-from fastapi.middleware.cors import CORSMiddleware
+import React from "react";
+import { createRoot } from "react-dom/client";
 
-load_dotenv()
+import "leaflet/dist/leaflet.css";
+import "./style.css";
 
-app = FastAPI(title="AirTrack API", version="1.2.0")
+import {
+  MapContainer,
+  TileLayer,
+  Marker,
+  Circle,
+  Popup,
+  useMap,
+} from "react-leaflet";
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "https://airtrack-v10-frontend.vercel.app",
-    ],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+import L from "leaflet";
 
-OPENSKY_URL = "https://opensky-network.org/api/states/all"
-OPENSKY_TOKEN_URL = (
-    "https://auth.opensky-network.org/auth/realms/opensky-network/"
-    "protocol/openid-connect/token"
-)
-NM_TO_METERS = 1852
-TOKEN_REFRESH_MARGIN = 60
+const API = import.meta.env.VITE_API_URL;
 
-_opensky_token = None
-_opensky_token_expires_at = 0.0
-_token_lock = asyncio.Lock()
-_opensky_status = {
-    "connection": "waiting",
-    "mode": "anonymous",
-    "remaining": None,
-    "retry_after": None,
-    "updated": None,
-    "message": "Ожидание первого запроса к OpenSky",
+const CENTER = {
+  latitude: 55.7558,
+  longitude: 37.6173,
+};
+
+const RADIUS_NM = 100;
+const RADIUS_METERS = RADIUS_NM * 1852;
+
+const POLL_INTERVAL = 30000;
+const ANIMATION_INTERVAL = 200;
+
+// Демонстрационные самолёты.
+const DEMO_AIRCRAFT = [
+  ["AFL102", "Aeroflot", 9500, 235],
+  ["SBI245", "S7 Airlines", 10800, 220],
+  ["UTR531", "UTair", 8700, 210],
+  ["RVL721", "Rossiya", 11200, 240],
+  ["AFL305", "Aeroflot", 9800, 225],
+  ["SDM412", "Rossiya", 7600, 205],
+  ["AFL817", "Aeroflot", 10500, 230],
+  ["SBI618", "S7 Airlines", 9200, 215],
+  ["UTR204", "UTair", 6800, 195],
+  ["AFL927", "Aeroflot", 11500, 245],
+  ["SDM153", "Rossiya", 8300, 210],
+  ["SBI702", "S7 Airlines", 10200, 225],
+  ["AFL441", "Aeroflot", 9400, 220],
+  ["UTR866", "UTair", 7200, 200],
+  ["SDM319", "Rossiya", 10900, 235],
+  ["AFL550", "Aeroflot", 8900, 215],
+  ["SBI930", "S7 Airlines", 9900, 230],
+  ["UTR117", "UTair", 8100, 205],
+  ["AFL663", "Aeroflot", 11700, 240],
+  ["SDM284", "Rossiya", 6500, 190],
+];
+
+const SCENARIOS = {
+  calm: {
+    label: "Спокойное небо",
+    count: 6,
+    radius: 40,
+  },
+  busy: {
+    label: "Загруженное небо",
+    count: 20,
+    radius: 65,
+  },
+  airport: {
+    label: "Аэропорт",
+    count: 12,
+    radius: 25,
+  },
+};
+
+// SVG самолёт.
+function makePlaneIcon(heading) {
+  const rotation = Number.isFinite(heading) ? heading : 0;
+
+  return L.divIcon({
+    className: "plane-marker",
+    html: `
+      <svg viewBox="0 0 32 32" width="30" height="30"
+           style="display:block;transform:rotate(${rotation}deg)">
+        <path
+          d="M16 1 L19 12 L29 19 L29 22 L19 19 L18 27
+             L22 30 L22 31 L16 29 L10 31 L10 30
+             L14 27 L13 19 L3 22 L3 19 L13 12 Z"
+          fill="#1269bd"
+          stroke="white"
+          stroke-width="1.4"
+          stroke-linejoin="round"
+        />
+      </svg>
+    `,
+    iconSize: [32, 32],
+    iconAnchor: [16, 16],
+  });
 }
 
+// Создание искусственного движения самолётов по круговым маршрутам.
+// Это симуляция, а не реальные полётные данные.
+function makeDemoPlanes(scenario, elapsed) {
+  const settings = SCENARIOS[scenario];
 
-def distance_meters(lat1, lon1, lat2, lon2):
-    """Расстояние между координатами в метрах."""
-    earth_radius = 6371000
-    phi1 = math.radians(lat1)
-    phi2 = math.radians(lat2)
-    d_phi = math.radians(lat2 - lat1)
-    d_lambda = math.radians(lon2 - lon1)
-    value = (
-        math.sin(d_phi / 2) ** 2
-        + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda / 2) ** 2
-    )
-    return 2 * earth_radius * math.asin(math.sqrt(min(1, value)))
+  return DEMO_AIRCRAFT.slice(0, settings.count).map(
+    (aircraft, index) => {
+      const [callsign, country, altitude, velocity] = aircraft;
 
+      const angleOffset = (index / settings.count) * Math.PI * 2;
+      const direction = index % 2 === 0 ? 1 : -1;
 
-def credentials_configured():
-    return bool(os.getenv("OPENSKY_CLIENT_ID") and os.getenv("OPENSKY_CLIENT_SECRET"))
+      const radius =
+        scenario === "airport"
+          ? 5 + (index % 5) * 4
+          : 10 + (index % 7) * (settings.radius / 8);
 
+      const angle =
+        angleOffset +
+        direction * (velocity / (radius * 1852)) * elapsed;
 
-async def get_opensky_token(client: httpx.AsyncClient):
-    """Получает и кэширует OAuth2-токен OpenSky."""
-    global _opensky_token, _opensky_token_expires_at
+      const latitude =
+        CENTER.latitude + (radius / 60) * Math.cos(angle);
 
-    client_id = os.getenv("OPENSKY_CLIENT_ID")
-    client_secret = os.getenv("OPENSKY_CLIENT_SECRET")
-    if not client_id or not client_secret:
-        return None
+      const longitude =
+        CENTER.longitude +
+        (radius / (60 * Math.cos((CENTER.latitude * Math.PI) / 180))) *
+          Math.sin(angle);
 
-    if _opensky_token and time.monotonic() < _opensky_token_expires_at:
-        return _opensky_token
+      const heading =
+        (Math.atan2(
+          direction * Math.cos(angle),
+          -direction * Math.sin(angle),
+        ) *
+          180) /
+        Math.PI;
 
-    async with _token_lock:
-        if _opensky_token and time.monotonic() < _opensky_token_expires_at:
-            return _opensky_token
+      const onGround =
+        scenario === "airport" && index % 5 === 0;
 
-        token_response = await client.post(
-            OPENSKY_TOKEN_URL,
-            data={
-                "grant_type": "client_credentials",
-                "client_id": client_id,
-                "client_secret": client_secret,
-            },
-        )
-        token_response.raise_for_status()
-        token_data = token_response.json()
-        _opensky_token = token_data["access_token"]
-        expires_in = int(token_data.get("expires_in", 1800))
-        _opensky_token_expires_at = time.monotonic() + max(
-            60, expires_in - TOKEN_REFRESH_MARGIN
-        )
-        return _opensky_token
+      return {
+        icao24: `demo${String(index).padStart(4, "0")}`,
+        callsign,
+        country,
+        latitude,
+        longitude,
+        altitude: onGround ? 0 : altitude,
+        velocity: onGround ? 0 : velocity,
+        heading: onGround ? 0 : (heading + 360) % 360,
+        vertical_rate: onGround ? 0 : index % 2 === 0 ? 2.5 : -1.5,
+        on_ground: onGround,
+      };
+    },
+  );
+}
 
+// Прогноз реального положения между запросами API.
+function predictPosition(plane, elapsed) {
+  if (
+    plane.on_ground ||
+    plane.velocity == null ||
+    plane.heading == null
+  ) {
+    return plane;
+  }
 
-def update_opensky_status(response=None, connection="connected", message=None):
-    """Сохраняет статус и заголовки последнего ответа OpenSky."""
-    global _opensky_status
-    remaining = None
-    retry_after = None
+  const seconds = Math.min(elapsed, POLL_INTERVAL / 1000);
+  const distance = plane.velocity * seconds;
+  const heading = (plane.heading * Math.PI) / 180;
 
-    if response is not None:
-        raw_remaining = response.headers.get("X-Rate-Limit-Remaining")
-        raw_retry = response.headers.get("X-Rate-Limit-Retry-After-Seconds")
-        try:
-            remaining = int(raw_remaining) if raw_remaining is not None else None
-        except (TypeError, ValueError):
-            pass
-        try:
-            retry_after = int(raw_retry) if raw_retry is not None else None
-        except (TypeError, ValueError):
-            pass
+  const lat =
+    plane.latitude + (distance * Math.cos(heading)) / 111320;
 
-    _opensky_status = {
-        "connection": connection,
-        "mode": "authenticated" if credentials_configured() else "anonymous",
-        "remaining": remaining,
-        "retry_after": retry_after,
-        "updated": datetime.now(timezone.utc).isoformat(),
-        "message": message,
+  const cosLat = Math.max(
+    0.01,
+    Math.cos((plane.latitude * Math.PI) / 180),
+  );
+
+  const lon =
+    plane.longitude +
+    (distance * Math.sin(heading)) / (111320 * cosLat);
+
+  return {
+    ...plane,
+    latitude: lat,
+    longitude: lon,
+  };
+}
+
+function AircraftMap({ planes, onSelect }) {
+  const map = useMap();
+
+  React.useEffect(() => {
+    map.invalidateSize();
+  }, [map]);
+
+  return (
+    <>
+      {planes.map((plane) => (
+        <Marker
+          key={plane.icao24}
+          position={[plane.latitude, plane.longitude]}
+          icon={makePlaneIcon(plane.heading)}
+          eventHandlers={{
+            click: () => onSelect(plane),
+          }}
+        >
+          <Popup>
+            <b>{plane.callsign}</b>
+          </Popup>
+        </Marker>
+      ))}
+    </>
+  );
+}
+
+function App() {
+  // DEMO включён по умолчанию.
+  const [mode, setMode] = React.useState("demo");
+
+  const [scenario, setScenario] = React.useState("busy");
+
+  const [planes, setPlanes] = React.useState([]);
+
+  const [selected, setSelected] = React.useState(null);
+
+  const [source, setSource] = React.useState("Демонстрационный режим");
+
+  const [updated, setUpdated] = React.useState("");
+
+  const [search, setSearch] = React.useState("");
+
+  const [error, setError] = React.useState(
+    "Демонстрационные данные. Позиции самолётов смоделированы.",
+  );
+
+  const [apiStatus, setApiStatus] = React.useState(null);
+
+  const snapshot = React.useRef({
+    planes: [],
+    receivedAt: 0,
+  });
+
+  // Статус OpenSky. Вызывается только в LIVE.
+  async function loadApiStatus() {
+    if (!API) return;
+
+    try {
+      const response = await fetch(`${API}/api/opensky-status`);
+
+      if (!response.ok) {
+        throw new Error("Ошибка статуса");
+      }
+
+      setApiStatus(await response.json());
+    } catch {
+      setApiStatus({
+        connection: "unavailable",
+        mode: "unknown",
+        remaining: null,
+        message: "Backend недоступен",
+      });
+    }
+  }
+
+  // Загрузка настоящих данных.
+  async function loadAircraft() {
+    if (!API) {
+      setError("Не задан адрес backend в VITE_API_URL.");
+      return;
     }
 
+    try {
+      const params = new URLSearchParams({
+        center_lat: CENTER.latitude,
+        center_lon: CENTER.longitude,
+        radius_nm: RADIUS_NM,
+      });
 
-@app.get("/api/health")
-def health():
-    return {"status": "ok"}
+      const response = await fetch(
+        `${API}/api/aircraft?${params}`,
+      );
 
+      if (!response.ok) {
+        throw new Error("Ошибка API");
+      }
 
-@app.get("/api/opensky-status")
-def opensky_status():
-    # Этот endpoint не делает дополнительный запрос к OpenSky.
-    return _opensky_status
+      const data = await response.json();
 
+      const aircraft = data.aircraft || [];
 
-@app.get("/api/aircraft")
-async def aircraft(
-    center_lat: float = Query(52.0),
-    center_lon: float = Query(12.0),
-    radius_nm: float = Query(100, gt=0, le=500),
-):
-    global _opensky_token, _opensky_token_expires_at
+      snapshot.current = {
+        planes: aircraft,
+        receivedAt: Date.now(),
+      };
 
-    radius_m = radius_nm * NM_TO_METERS
-    lat_delta = radius_m / 111320
-    cos_lat = max(0.01, math.cos(math.radians(center_lat)))
-    lon_delta = radius_m / (111320 * cos_lat)
-    params = {
-        "lamin": max(-90, center_lat - lat_delta),
-        "lamax": min(90, center_lat + lat_delta),
-        "lomin": max(-180, center_lon - lon_delta),
-        "lomax": min(180, center_lon + lon_delta),
+      setPlanes(aircraft);
+
+      setSource(
+        data.source === "opensky"
+          ? "OpenSky Network"
+          : "Демонстрационный режим",
+      );
+
+      setUpdated(
+        data.updated
+          ? new Date(data.updated).toLocaleTimeString()
+          : new Date().toLocaleTimeString(),
+      );
+
+      setError(data.message || "");
+    } catch {
+      setSource("Ошибка подключения");
+      setError("Не удалось получить данные с backend.");
     }
 
-    try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            token = await get_opensky_token(client)
-            headers = {"Authorization": f"Bearer {token}"} if token else {}
-            response = await client.get(OPENSKY_URL, params=params, headers=headers)
+    loadApiStatus();
+  }
 
-            # При 401 обновляем истёкший токен и повторяем запрос один раз.
-            if response.status_code == 401 and token:
-                _opensky_token = None
-                _opensky_token_expires_at = 0.0
-                token = await get_opensky_token(client)
-                response = await client.get(
-                    OPENSKY_URL,
-                    params=params,
-                    headers={"Authorization": f"Bearer {token}"},
-                )
+  // LIVE: запросы к backend.
+  React.useEffect(() => {
+    if (mode !== "live") return;
 
-            if response.status_code == 429:
-                update_opensky_status(
-                    response,
-                    connection="rate_limited",
-                    message="OpenSky временно ограничил запросы",
-                )
-            response.raise_for_status()
-            update_opensky_status(response, message="Данные получены")
-            payload = response.json()
+    loadAircraft();
+    loadApiStatus();
 
-        planes = []
-        for state in payload.get("states") or []:
-            if len(state) < 14 or state[5] is None or state[6] is None:
-                continue
+    const timer = setInterval(loadAircraft, POLL_INTERVAL);
+    const statusTimer = setInterval(loadApiStatus, 15000);
 
-            latitude = float(state[6])
-            longitude = float(state[5])
-            distance = distance_meters(
-                center_lat, center_lon, latitude, longitude
-            )
-            if distance > radius_m:
-                continue
+    return () => {
+      clearInterval(timer);
+      clearInterval(statusTimer);
+    };
+  }, [mode]);
 
-            planes.append({
-                "icao24": state[0],
-                "callsign": (state[1] or "").strip() or "Unknown",
-                "country": state[2] or "Unknown",
-                "longitude": longitude,
-                "latitude": latitude,
-                "altitude": state[7],
-                "on_ground": bool(state[8]),
-                "velocity": state[9],
-                "heading": state[10],
-                "vertical_rate": state[11],
-                "squawk": state[14] if len(state) > 14 else None,
-            })
+  // DEMO: искусственные самолёты и их движение.
+  React.useEffect(() => {
+    if (mode !== "demo") return;
 
-        return {
-            "source": "opensky",
-            "updated": datetime.now(timezone.utc).isoformat(),
-            "aircraft": planes,
+    const startedAt = Date.now();
+
+    setSource("Демонстрационный режим");
+    setError(
+      "ДЕМО: самолёты и их позиции смоделированы и не являются реальными данными.",
+    );
+    setApiStatus(null);
+
+    function animate() {
+      const elapsed = (Date.now() - startedAt) / 1000;
+
+      const demoPlanes = makeDemoPlanes(scenario, elapsed);
+
+      setPlanes(demoPlanes);
+      setUpdated(new Date().toLocaleTimeString());
+    }
+
+    animate();
+
+    const timer = setInterval(animate, ANIMATION_INTERVAL);
+
+    return () => clearInterval(timer);
+  }, [mode, scenario]);
+
+  // Анимация настоящих самолётов между обновлениями API.
+  React.useEffect(() => {
+    if (mode !== "live") return;
+
+    let frame;
+    let lastRender = 0;
+
+    function animate(now) {
+      if (now - lastRender >= ANIMATION_INTERVAL) {
+        const data = snapshot.current;
+
+        if (data.planes.length) {
+          const elapsed =
+            (Date.now() - data.receivedAt) / 1000;
+
+          setPlanes(
+            data.planes.map((plane) =>
+              predictPosition(plane, elapsed),
+            ),
+          );
         }
 
-    except httpx.HTTPStatusError as exc:
-        status_code = exc.response.status_code
-        if status_code == 429:
-            message = "Дневной лимит OpenSky исчерпан. Дождитесь сброса лимита."
-            update_opensky_status(
-                exc.response, connection="rate_limited", message=message
-            )
-        elif status_code in (401, 403):
-            message = "OpenSky отклонил авторизацию. Проверьте API credentials."
-            update_opensky_status(
-                exc.response, connection="auth_error", message=message
-            )
-        else:
-            message = f"OpenSky вернул ошибку HTTP {status_code}."
-            update_opensky_status(
-                exc.response, connection="unavailable", message=message
-            )
-        return {
-            "source": "demo",
-            "updated": datetime.now(timezone.utc).isoformat(),
-            "message": message,
-            "aircraft": [],
-        }
+        lastRender = now;
+      }
 
-    except (httpx.HTTPError, ValueError, KeyError):
-        message = "OpenSky временно недоступен. Проверьте подключение и настройки."
-        update_opensky_status(connection="unavailable", message=message)
-        return {
-            "source": "demo",
-            "updated": datetime.now(timezone.utc).isoformat(),
-            "message": message,
-            "aircraft": [],
-        }
+      frame = requestAnimationFrame(animate);
+    }
+
+    frame = requestAnimationFrame(animate);
+
+    return () => cancelAnimationFrame(frame);
+  }, [mode]);
+
+  const filteredPlanes = planes.filter((plane) => {
+    const text = `
+      ${plane.callsign}
+      ${plane.country}
+      ${plane.icao24}
+    `.toLowerCase();
+
+    return text.includes(search.toLowerCase());
+  });
+
+  const selectedPlane = planes.find(
+    (plane) => plane.icao24 === selected?.icao24,
+  );
+
+  return (
+    <main>
+      <header>
+        <div>
+          <div className="brand">
+            AIR<span>TRACK</span>
+          </div>
+
+          <p>Мониторинг воздушного движения</p>
+        </div>
+
+        <div className="header-right">
+          <div className="status">{source}</div>
+
+          <div className="api-credits">
+            <span
+              className={`api-dot ${
+                mode === "demo"
+                  ? "demo"
+                  : apiStatus?.connection || "waiting"
+              }`}
+            />
+
+            <div className="api-credits-info">
+              <strong>OpenSky API</strong>
+
+              <span>
+                {mode === "demo"
+                  ? "API-запросы отключены"
+                  : apiStatus?.remaining != null
+                    ? `${apiStatus.remaining.toLocaleString("ru-RU")} кредитов осталось`
+                    : "Остаток не передан API"}
+              </span>
+
+              <small>
+                {mode === "demo"
+                  ? "Используются искусственные данные"
+                  : apiStatus?.mode === "authenticated"
+                    ? "OAuth2 · аккаунт подключён"
+                    : apiStatus?.mode === "anonymous"
+                      ? "Без авторизации"
+                      : apiStatus?.message || "Нет связи с backend"}
+              </small>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <section
+        className="toolbar"
+        style={{ flexWrap: "wrap" }}
+      >
+        <strong>{planes.length} самолётов</strong>
+
+        <span>Радиус {RADIUS_NM} морских миль</span>
+
+        <input
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Поиск самолёта..."
+        />
+
+        <button
+          onClick={() => {
+            if (mode === "live") {
+              loadAircraft();
+            } else {
+              setUpdated(new Date().toLocaleTimeString());
+            }
+          }}
+        >
+          Обновить
+        </button>
+      </section>
+
+      {/* Переключение режимов */}
+      <section
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          gap: "10px",
+          marginBottom: "14px",
+        }}
+      >
+        <button
+          onClick={() => {
+            setSelected(null);
+            setMode("demo");
+          }}
+          style={{
+            background: mode === "demo" ? "#15803d" : "#64748b",
+            color: "white",
+            border: 0,
+            borderRadius: "9px",
+            padding: "11px 18px",
+            fontWeight: 700,
+            cursor: "pointer",
+          }}
+        >
+          DEMO
+        </button>
+
+        <button
+          onClick={() => {
+            setSelected(null);
+            setMode("live");
+          }}
+          style={{
+            background: mode === "live" ? "#1976d2" : "#64748b",
+            color: "white",
+            border: 0,
+            borderRadius: "9px",
+            padding: "11px 18px",
+            fontWeight: 700,
+            cursor: "pointer",
+          }}
+        >
+          LIVE
+        </button>
+
+        {mode === "demo" && (
+          <select
+            value={scenario}
+            onChange={(e) => {
+              setSelected(null);
+              setScenario(e.target.value);
+            }}
+            style={{
+              padding: "11px 14px",
+              border: "1px solid #dce4ee",
+              borderRadius: "9px",
+              background: "white",
+              fontSize: "14px",
+            }}
+          >
+            <option value="calm">Спокойное небо</option>
+            <option value="busy">Загруженное небо</option>
+            <option value="airport">Аэропорт</option>
+          </select>
+        )}
+
+        {mode === "demo" && (
+          <strong style={{ color: "#15803d", fontSize: "13px" }}>
+            DEMO · Без расхода кредитов OpenSky
+          </strong>
+        )}
+      </section>
+
+      {error && (
+        <div className="notice">
+          {error}
+        </div>
+      )}
+
+      <section className="map-wrap">
+        <MapContainer
+          center={[CENTER.latitude, CENTER.longitude]}
+          zoom={7}
+          scrollWheelZoom={true}
+        >
+          <TileLayer
+            attribution="OpenStreetMap"
+            url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+          />
+
+          <Circle
+            center={[CENTER.latitude, CENTER.longitude]}
+            radius={RADIUS_METERS}
+            pathOptions={{
+              color: "#2587e8",
+              fillColor: "#2587e8",
+              fillOpacity: 0.06,
+              weight: 2,
+            }}
+          />
+
+          <AircraftMap
+            planes={filteredPlanes}
+            onSelect={setSelected}
+          />
+        </MapContainer>
+
+        {selectedPlane && (
+          <aside className="details">
+            <button
+              className="close"
+              onClick={() => setSelected(null)}
+            >
+              ×
+            </button>
+
+            <div className="eyebrow">
+              {mode === "demo"
+                ? "DEMO AIRCRAFT"
+                : "AIRCRAFT INFORMATION"}
+            </div>
+
+            <h2>✈ {selectedPlane.callsign}</h2>
+
+            <p className="country">
+              {selectedPlane.country}
+            </p>
+
+            <div className="grid">
+              <div>
+                <small>Высота</small>
+                <b>{selectedPlane.altitude ?? "—"} м</b>
+              </div>
+
+              <div>
+                <small>Скорость</small>
+                <b>{selectedPlane.velocity ?? "—"} м/с</b>
+              </div>
+
+              <div>
+                <small>Курс</small>
+                <b>{selectedPlane.heading?.toFixed(0) ?? "—"}°</b>
+              </div>
+
+              <div>
+                <small>Вертикальная скорость</small>
+                <b>{selectedPlane.vertical_rate ?? "—"} м/с</b>
+              </div>
+
+              <div>
+                <small>Широта</small>
+                <b>{selectedPlane.latitude.toFixed(4)}</b>
+              </div>
+
+              <div>
+                <small>Долгота</small>
+                <b>{selectedPlane.longitude.toFixed(4)}</b>
+              </div>
+
+              <div>
+                <small>ICAO24</small>
+                <b>{selectedPlane.icao24}</b>
+              </div>
+
+              <div>
+                <small>Статус</small>
+                <b>
+                  {selectedPlane.on_ground
+                    ? "На земле"
+                    : "В полёте"}
+                </b>
+              </div>
+            </div>
+
+            {mode === "demo" && (
+              <p style={{ color: "#b45309", fontSize: "12px" }}>
+                Демонстрационные данные
+              </p>
+            )}
+          </aside>
+        )}
+      </section>
+
+      <footer>
+        AirTrack · Обновлено: {updated} ·{" "}
+        {mode === "demo"
+          ? "Демонстрационный режим"
+          : "Обновление API каждые 30 секунд"}
+      </footer>
+    </main>
+  );
+}
+
+createRoot(document.getElementById("root")).render(<App />);
