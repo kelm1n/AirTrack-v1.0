@@ -18,8 +18,8 @@ import L from "leaflet";
 const API = import.meta.env.VITE_API_URL;
 
 const CENTER = {
-  latitude: 55.7558,
-  longitude: 37.6173,
+  latitude: 56.9468,
+  longitude: 24.1061,
 };
 
 const RADIUS_NM = 100;
