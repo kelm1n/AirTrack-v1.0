@@ -15,7 +15,7 @@ import {
 
 import L from "leaflet";
 
-const API = "http://localhost:8000";
+const API = import.meta.env.VITE_API_URL;
 
 const CENTER = {
   latitude: 55.7558,
